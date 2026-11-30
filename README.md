@@ -4,7 +4,7 @@
 
 Sevenfold keeps your sideloaded apps signed using your own Apple ID. It automatically renews signatures before they expire, following the schedule you configure — even while your device is locked. No computer or paid Apple Developer account required.
 
-Available on [Havoc](https://havoc.app).
+Available on [Havoc](https://havoc.app/package/sevenfold).
 
 ## Features
 
