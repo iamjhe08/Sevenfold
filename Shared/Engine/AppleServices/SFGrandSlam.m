@@ -56,7 +56,9 @@ static NSString *SFAkdClientInfo(NSString *info) {
     dispatch_once(&once, ^{
         xcode = [NSRegularExpression regularExpressionWithPattern:@"(?<=\\()com\\.apple\\.dt\\.Xcode/[^\\s()<>]+(?=\\))" options:NSRegularExpressionCaseInsensitive error:nil];
     });
-    return [xcode stringByReplacingMatchesInString:info options:0 range:NSMakeRange(0, info.length) withTemplate:@"com.apple.akd/1.0"];
+    NSString *akd = [xcode stringByReplacingMatchesInString:info options:0 range:NSMakeRange(0, info.length) withTemplate:@"com.apple.akd/1.0"];
+    // Apple answers HTTP 503 to "<macOS;" here; the form that works is "<Mac OS X;".
+    return [akd stringByReplacingOccurrencesOfString:@"<macOS;" withString:@"<Mac OS X;"];
 }
 
 /// The verification code as six ASCII digits; any script's digits count (AutoFill, Arabic keypad, …).
@@ -265,8 +267,10 @@ static NSData *SFAppTokenChecksum(NSData *sessionKey, NSString *dsid, NSArray<NS
 
 /// "cpd": client details sent inside every GrandSlam request.
 - (NSDictionary *)clientDetails {
+    // "capp" names the calling app. Since 2026-12-25 Apple answers the first request with -20970
+    // ("account information was entered incorrectly") before it even looks at the password without it.
     NSMutableDictionary *details = [@{ @"bootstrap": @YES, @"icscrec": @YES, @"loc": NSLocale.currentLocale.localeIdentifier,
-                                       @"pbe": @NO, @"prkgen": @YES, @"svct": @"iCloud" } mutableCopy];
+                                       @"pbe": @NO, @"prkgen": @YES, @"svct": @"iCloud", @"capp": SFClientAppName } mutableCopy];
     [details addEntriesFromDictionary:[self anisetteHeaders]];
     [details addEntriesFromDictionary:[self deviceHeaders]];
     return details;
@@ -349,6 +353,8 @@ static NSData *SFAppTokenChecksum(NSData *sessionKey, NSString *dsid, NSArray<NS
         @"User-Agent": SFAkdUserAgent,
         @"X-Xcode-Version": @"27.0 (27A5218g)",
         @"X-Apple-App-Info": SFXcodeApp,
+        @"X-Apple-Client-App-Name": SFClientAppName,
+        @"X-Apple-I-Client-Bundle-Id": SFClientBundleID,
         @"Accept": @"*/*",
     };
     [headers enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, BOOL *stop) { [request setValue:value forHTTPHeaderField:key]; }];
@@ -384,6 +390,7 @@ static NSData *SFAppTokenChecksum(NSData *sessionKey, NSString *dsid, NSArray<NS
     NSMutableDictionary *headers = [@{
         @"Content-Type": @"text/x-xml-plist", @"Accept": @"text/x-xml-plist", @"Accept-Language": @"en-us",
         @"User-Agent": SFAkdUserAgent, @"X-Apple-App-Info": SFXcodeApp, @"X-Xcode-Version": @"14.2 (14C18)",
+        @"X-Apple-Client-App-Name": SFClientAppName, @"X-Apple-I-Client-Bundle-Id": SFClientBundleID,
     } mutableCopy];
     [headers addEntriesFromDictionary:[self anisetteHeaders]];
     [headers addEntriesFromDictionary:[self deviceHeaders]];
@@ -532,7 +539,8 @@ static NSError *SFStatusError(NSDictionary *answer) {
         @"Accept-Language": @"en-us",
         @"User-Agent": SFAkdUserAgent,
         @"X-Apple-App-Info": SFXcodeApp,
-        @"X-Apple-Client-App-Name": @"Xcode",
+        @"X-Apple-Client-App-Name": SFClientAppName,
+        @"X-Apple-I-Client-Bundle-Id": SFClientBundleID,
         @"X-Xcode-Version": @"14.2 (14C18)",
         @"X-Apple-Identity-Token": identityToken,
     } mutableCopy];
@@ -667,11 +675,26 @@ static NSString *SFAnswerMessage(NSDictionary *answer) {
     }];
 }
 
+- (void)requestTextMessageCodeWithUserIdentity:(NSString *)identity idmsToken:(NSString *)token completion:(SFTwoFactorResultBlock)completion {
+    [self findTrustedPhone:identity token:token completion:^(NSError *error, NSDictionary *phone) {
+        if (error) { completion(error); return; }
+        // Always a text message here, whatever mode Apple lists for the number.
+        NSDictionary *sms = @{ @"id": phone[@"id"], @"mode": @"sms" };
+        NSMutableURLRequest *request = [self twoFactorRequest:@"https://gsa.apple.com/auth/verify/phone" identity:identity token:token json:YES];
+        request.HTTPMethod = @"PUT";
+        request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{ @"phoneNumber": @{ @"id": @([sms[@"id"] integerValue]) }, @"mode": @"sms" } options:0 error:nil];
+        [self perform:request step:@"code by text message" completion:^(NSError *problem) {
+            if (!problem) self.trustedPhone = sms;
+            completion(problem);
+        }];
+    }];
+}
+
 - (void)submitTwoFactorCode:(NSString *)code userIdentity:(NSString *)identity idmsToken:(NSString *)token mode:(int)mode completion:(SFTwoFactorResultBlock)completion {
     NSString *digits = SFSixDigits(code ?: @"");
     if (digits.length != 6) { completion(SFLoginError(@"The verification code must be exactly six digits.", SFInternalLoginInvalid2FAFormatError)); return; }
 
-    if (mode != SFInternalLogin2FARequiredSecondaryAuthError) {
+    if (mode != SFInternalLogin2FARequiredSecondaryAuthError && !self.trustedPhone) {
         NSString *url = self.endpoints[@"validateCode"] ?: [SFGSService stringByAppendingString:@"/validate"];
         NSMutableURLRequest *request = [self twoFactorRequest:url identity:identity token:token json:NO];
         [request setValue:digits forHTTPHeaderField:@"security-code"];

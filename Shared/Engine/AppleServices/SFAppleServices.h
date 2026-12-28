@@ -37,6 +37,7 @@ typedef void (^SFSignInResult)(NSError *error, NSDictionary *answer, NSURLCreden
 /// Signs in with an Apple ID. The answer has "reason" and "userString"; an empty userString means signed in.
 - (void)signInWithUsername:(NSString *)email password:(NSString *)password andCompletionHandler:(SFSignInResult)completionHandler;
 - (void)requestTwoFactorLoginCodeWithCompletionHandler:(void (^)(NSError *))completion;
+- (void)requestTextMessageLoginCodeWithCompletionHandler:(void (^)(NSError *))completion;
 - (BOOL)hasActiveTwoFactorSession;
 - (void)validateLoginCode:(NSString *)code andCompletionHandler:(SFSignInResult)completionHandler;
 

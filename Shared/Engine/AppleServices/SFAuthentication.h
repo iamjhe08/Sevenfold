@@ -20,6 +20,8 @@ typedef void (^SFAuthResult)(NSError *error, NSString *userIdentity, NSString *g
 
 - (BOOL)hasActiveTwoFactorSession;
 - (void)requestLoginCodeWithCompletion:(void (^)(NSError *error))completion;
+/// Sends the code to the trusted phone number by text message.
+- (void)requestTextMessageCodeWithCompletion:(void (^)(NSError *error))completion;
 /// Checks the code, then signs in again (Apple now trusts this session) to get the token.
 - (void)validateLoginCode:(NSString *)code withCompletion:(SFAuthResult)completion;
 

@@ -45,6 +45,10 @@ static NSString *SFText(id value) {
     [[SFAppleServices sharedInstance] requestTwoFactorLoginCodeWithCompletionHandler:completion];
 }
 
+- (void)requestTextMessageCodeWithCompletionHandler:(void (^)(NSError *))completion {
+    [[SFAppleServices sharedInstance] requestTextMessageLoginCodeWithCompletionHandler:completion];
+}
+
 - (BOOL)hasActiveTwoFactorSession {
     return [[SFAppleServices sharedInstance] hasActiveTwoFactorSession];
 }

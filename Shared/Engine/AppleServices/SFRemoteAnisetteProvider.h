@@ -16,6 +16,14 @@ NS_ASSUME_NONNULL_BEGIN
  */
 @property (nonatomic, assign, getter=isIdentityPinned) BOOL identityPinned;
 
+/// Which server to try first (rotated through the list), used while replacing refused identities.
+@property (nonatomic, assign) NSUInteger serverRotation;
+
+/// Starts a new anisette identity. Only safe before a sign-in has begun.
+- (void)resetIdentity;
+/// Replaces an identity that was made before Dec 2026. YES when it did.
+- (BOOL)resetIdentityIfLegacy;
+
 - (void)fetchAnisetteDataWithCompletion:(void (^)(NSDictionary<NSString *, NSString *> * _Nullable headers,
                                                    NSError * _Nullable error))completion;
 

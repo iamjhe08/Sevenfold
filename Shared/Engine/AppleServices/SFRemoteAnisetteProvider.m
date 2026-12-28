@@ -9,6 +9,10 @@ static NSString *const SFAnisetteErrorDomain = @"com.t4mag0.sevenfold.anisette";
 static NSString *const SFAnisetteUUIDKey = @"SFAnisetteLocalUserUUID.mbp133";
 static NSString *const SFAnisetteProvisioningKey = @"SFAnisetteProvisioningInfo.mbp133";
 static NSString *const SFAnisetteRoutingInfoKey = @"SFAnisetteRoutingInfo.mbp133";
+// Which client profile the stored identity was provisioned under. An identity without this tag was
+// made before Dec 2026 and keeps its old profile until the next sign-in replaces it.
+static NSString *const SFAnisetteProfileKey = @"SFAnisetteProfile";
+static NSString *const SFAnisetteProfile = @"mbp171-26.2.2";
 
 static NSError *SFAnisetteError(NSInteger code, NSString *description) {
     return [NSError errorWithDomain:SFAnisetteErrorDomain
@@ -35,6 +39,7 @@ static NSString *SFSHA256String(NSString *string) {
 @property (nonatomic, copy) NSString *localUserID;
 @property (nonatomic, copy) NSString *clientInfo;
 @property (nonatomic, copy) NSString *clientInfoURL;
+@property (nonatomic) BOOL legacyIdentity;
 @property (atomic, copy) NSString *baseURL;
 @property (nonatomic, copy) NSData *cachedProvisioningInfo;
 @property (nonatomic, copy) NSString *cachedRoutingInfo;
@@ -70,8 +75,35 @@ static NSString *SFSHA256String(NSString *string) {
         self.cachedProvisioningInfo = [defaults dataForKey:SFAnisetteProvisioningKey];
         self.cachedRoutingInfo = [defaults stringForKey:SFAnisetteRoutingInfoKey];
         self.identityPinned = self.cachedProvisioningInfo.length > 0 && self.cachedRoutingInfo.length > 0;
+        self.legacyIdentity = self.cachedProvisioningInfo.length > 0 && ![[defaults stringForKey:SFAnisetteProfileKey] isEqualToString:SFAnisetteProfile];
     }
     return self;
+}
+
+/// Throws the anisette identity away and starts a new one (new random ID, new provisioning).
+/// Apple accepts only some fresh identities, so a refused one is replaced rather than retried.
+- (void)resetIdentity {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults removeObjectForKey:SFAnisetteProvisioningKey];
+    [defaults removeObjectForKey:SFAnisetteRoutingInfoKey];
+    [defaults removeObjectForKey:SFAnisetteProfileKey];
+    self.localUserUUID = [NSUUID UUID];
+    [defaults setObject:self.localUserUUID.UUIDString forKey:SFAnisetteUUIDKey];
+    [defaults synchronize];
+    self.localUserID = SFSHA256String(self.localUserUUID.UUIDString);
+    self.cachedProvisioningInfo = nil;
+    self.cachedRoutingInfo = nil;
+    self.legacyIdentity = NO;
+    self.clientInfo = nil;
+    self.clientInfoURL = nil;
+    self.identityPinned = NO;
+}
+
+- (BOOL)resetIdentityIfLegacy {
+    if (!self.legacyIdentity) return NO;
+    SFLogEvent(SFLogLevelInfo, @"anisette · replacing the identity made before Apple's December change");
+    [self resetIdentity];
+    return YES;
 }
 
 - (void)finishOpeningWebSocketTask:(NSURLSessionWebSocketTask *)task error:(NSError *)error {
@@ -167,8 +199,9 @@ didCompleteWithError:(NSError *)error {
             completion(error ?: SFAnisetteError(2, @"The anisette provider returned invalid client information"));
             return;
         }
-        // Always present the Mac identity that Apple accepts with these servers.
-        self.clientInfo = SFClientIdentity;
+        // Always present the Mac identity that Apple accepts with these servers (the servers
+        // themselves still report the retired macOS 10.12.6 one, which Apple now refuses).
+        self.clientInfo = self.legacyIdentity ? SFLegacyClientIdentity : SFClientIdentity;
         self.clientInfoURL = self.baseURL;
         completion(nil);
     }] resume];
@@ -375,7 +408,7 @@ didCompleteWithError:(NSError *)error {
         @"X-Apple-Locale": locale,
         @"X-Apple-I-Locale": locale,
         @"X-Apple-I-TimeZone": timeZone,
-        @"X-Apple-I-SRL-NO": @"0"
+        @"X-Apple-I-SRL-NO": SFFallbackSerial
     };
 }
 
@@ -419,7 +452,9 @@ didCompleteWithError:(NSError *)error {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         [defaults setObject:provisioningInfo forKey:SFAnisetteProvisioningKey];
         [defaults setObject:routingInfo forKey:SFAnisetteRoutingInfoKey];
+        [defaults setObject:SFAnisetteProfile forKey:SFAnisetteProfileKey];
         [defaults synchronize];
+        self.legacyIdentity = NO;
         [self requestHeadersWithProvisioningInfo:provisioningInfo routingInfo:routingInfo completion:completion];
     }];
 }
@@ -466,6 +501,9 @@ didCompleteWithError:(NSError *)error {
             self.cachedRoutingInfo = nil;
             [defaults removeObjectForKey:SFAnisetteProvisioningKey];
             [defaults removeObjectForKey:SFAnisetteRoutingInfoKey];
+            // The new blob is made under the current profile.
+            self.legacyIdentity = NO;
+            self.clientInfo = SFClientIdentity;
             [self provisionAndFetchWithCompletion:completion];
         }];
     }];
@@ -496,6 +534,12 @@ didCompleteWithError:(NSError *)error {
     // ("This action cannot be completed"), so anisette always comes from the servers.
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"sfDeviceAnisette"];
     NSArray<NSString *> *servers = [SFAnisetteServers orderedServerURLs];
+    // After Apple refused an identity, start with a different server for the next one.
+    if (servers.count > 1 && self.serverRotation > 0) {
+        NSUInteger shift = self.serverRotation % servers.count;
+        servers = [[servers subarrayWithRange:NSMakeRange(shift, servers.count - shift)]
+                   arrayByAddingObjectsFromArray:[servers subarrayWithRange:NSMakeRange(0, shift)]];
+    }
     [self fetchFromServers:servers index:0 lastError:nil completion:completion];
 }
 

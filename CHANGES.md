@@ -1,5 +1,15 @@
 # Sevenfold changes
 
+## 1.0.2
+
+- New: “Text me the code” on the verification screen, for when Apple doesn't show the code on any of your devices. Apple sends it by text message to your trusted phone number.
+- Fixed: signing in. Since Dec 25, 2026 Apple's sign-in service needs every request to name the app that sends it, and it refuses the old Mac identity (macOS 10.12.6) that every public anisette server still reports. Sevenfold now names itself on every sign-in request and uses a current Mac identity, the same changes iloader 2.4.8 made.
+- Apple accepts only some new anisette identities now. When one is refused (error -29004), Sevenfold replaces it with a new one and starts again, up to 40 times (Apple accepts only about 1 in 12 or fewer), moving to the next server after every three. Errors -29004 and -20970 now say what happened instead of showing Apple's wording.
+- An anisette identity made by an older Sevenfold is replaced the next time you sign in. Apps that are already signed in are not touched.
+- Diagnostics is now on the sign-in screen (the pulse icon, top right), so the activity log can be read and shared while signed out.
+- A two-second pause between anisette identity retries during sign-in.
+- Included the 1.0.1 fixes: deleted apps stop being signed, and the "Signed N apps" count only counts the apps signed in that run.
+
 ## Build 20261126.0644
 
 - Sign-in screen: language and Anisette servers are now reachable from the top-right (globe + gear) even while signed out, so a wrong language or an unreachable server can't strand you on the login page.

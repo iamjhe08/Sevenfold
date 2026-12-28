@@ -35,6 +35,8 @@ typedef void (^SFTwoFactorResultBlock)(NSError *error);
 
 /// mode is 4010 (trusted device) or 4011 (trusted phone).
 - (void)requestTwoFactorCodeWithUserIdentity:(NSString *)userIdentity idmsToken:(NSString *)token mode:(int)mode completion:(SFTwoFactorResultBlock)completion;
+/// Sends the code by text message to the trusted phone number instead of to trusted devices.
+- (void)requestTextMessageCodeWithUserIdentity:(NSString *)userIdentity idmsToken:(NSString *)token completion:(SFTwoFactorResultBlock)completion;
 - (void)submitTwoFactorCode:(NSString *)code userIdentity:(NSString *)userIdentity idmsToken:(NSString *)token mode:(int)mode completion:(SFTwoFactorResultBlock)completion;
 
 @end

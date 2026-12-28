@@ -6,9 +6,15 @@
 #import "SFAnisetteServers.h"
 #import "SFLog.h"
 
-// Matches iloader 2.4.2 (Nov 19, 2026), after the Mac15,7 identity stopped working.
-NSString *const SFClientIdentity = @"<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
-NSString *const SFAkdUserAgent = @"akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0";
+// Matches iloader 2.4.8 (Dec 26, 2026). Apple now refuses the old macOS 10.12.6 profile that every
+// public anisette server reports (-29004); this newer Mac profile passes its environment check.
+NSString *const SFClientIdentity = @"<MacBookPro17,1> <Mac OS X;26.2.2;25C56> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+NSString *const SFAkdUserAgent = @"akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0";
+NSString *const SFLegacyClientIdentity = @"<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+NSString *const SFLegacyAkdUserAgent = @"akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0";
+NSString *const SFClientAppName = @"Xcode";
+NSString *const SFClientBundleID = @"com.apple.dt.Xcode";
+NSString *const SFFallbackSerial = @"C02000000000";
 
 static NSString *const SFServersKey = @"sfAnisetteServers";
 static NSString *const SFFallbackKey = @"sfAnisetteFallback";

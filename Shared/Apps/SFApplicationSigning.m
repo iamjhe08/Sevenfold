@@ -416,6 +416,10 @@ static BOOL SFIsRateLimit(NSError *error) {
                 return;
             }
             [self progress:90 for:original];
+            // Installing it again brings a deleted app back into signing.
+            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+            NSMutableArray *excluded = [[defaults arrayForKey:@"sfExcluded"] mutableCopy];
+            if ([excluded containsObject:signedID]) { [excluded removeObject:signedID]; [defaults setObject:excluded forKey:@"sfExcluded"]; }
             // The app came back under a new bundle ID: remove the old copy.
             if (replacesInstalled && ![original isEqualToString:signedID]) {
                 NSError *removeError = nil;

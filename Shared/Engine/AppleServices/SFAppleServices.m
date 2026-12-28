@@ -283,6 +283,10 @@ static NSError *SFServiceError(NSInteger code, NSString *text) {
     [self.authentication requestLoginCodeWithCompletion:completion];
 }
 
+- (void)requestTextMessageLoginCodeWithCompletionHandler:(void (^)(NSError *))completion {
+    [self.authentication requestTextMessageCodeWithCompletion:completion];
+}
+
 - (BOOL)hasActiveTwoFactorSession {
     return [self.authentication hasActiveTwoFactorSession];
 }

@@ -23,6 +23,7 @@ typedef void (^SFSignInAnswer)(NSString *message, NSString *code, NSArray *teams
 
 - (void)checkUsername:(NSString *)username withPassword:(NSString *)password andCompletionHandler:(SFSignInAnswer)completionHandler;
 - (void)requestLoginCodeWithCompletionHandler:(void (^)(NSError *error))completion;
+- (void)requestTextMessageCodeWithCompletionHandler:(void (^)(NSError *error))completion;
 - (BOOL)hasActiveTwoFactorSession;
 - (void)validateLoginCode:(NSString *)code withCompletionHandler:(SFSignInAnswer)completionHandler;
 

@@ -71,8 +71,12 @@ static void SFPickTeam(UIViewController *presenter, NSArray *teams, void (^picke
     languageItem.accessibilityLabel = SFL(@"Language");
     UIBarButtonItem *serverItem = [[UIBarButtonItem alloc] initWithImage:gear style:UIBarButtonItemStylePlain target:self action:@selector(openAnisetteServers)];
     serverItem.accessibilityLabel = SFL(@"Anisette servers");
-    // rightBarButtonItems[0] is the rightmost icon: gear on the right, globe just left of it.
-    self.navigationItem.rightBarButtonItems = @[serverItem, languageItem];
+    // Diagnostics (and its activity log) must work while signed out, since that is when sign-in problems happen.
+    UIImage *pulse = [[UIImage systemImageNamed:@"waveform.path.ecg"] imageWithTintColor:[UIColor systemGrayColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
+    UIBarButtonItem *diagnosticsItem = [[UIBarButtonItem alloc] initWithImage:pulse style:UIBarButtonItemStylePlain target:self action:@selector(openDiagnostics)];
+    diagnosticsItem.accessibilityLabel = SFL(@"Diagnostics");
+    // rightBarButtonItems[0] is the rightmost icon: gear on the right, then globe, then diagnostics.
+    self.navigationItem.rightBarButtonItems = @[serverItem, languageItem, diagnosticsItem];
 
     UIScrollView *scroll = [UIScrollView new];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -191,6 +195,10 @@ static void SFPickTeam(UIViewController *presenter, NSArray *teams, void (^picke
     [self presentPanel:[SFLanguageViewController new]];
 }
 
+- (void)openDiagnostics {
+    [self presentPanel:[SFDiagnosticsViewController new]];
+}
+
 - (void)openAnisetteServers {
     [self presentPanel:[SFServersViewController new]];
 }
@@ -294,6 +302,7 @@ static void SFPickTeam(UIViewController *presenter, NSArray *teams, void (^picke
 @property (nonatomic, strong) UILabel *messageLabel;
 @property (nonatomic, strong) UIButton *verifyButton;
 @property (nonatomic, strong) UIButton *resendButton;
+@property (nonatomic, strong) UIButton *textButton;
 @property (nonatomic) BOOL busy;
 @property (nonatomic) BOOL requested;
 @end
@@ -312,7 +321,7 @@ static void SFPickTeam(UIViewController *presenter, NSArray *teams, void (^picke
     title.text = SFL(@"Enter the code");
     title.textAlignment = NSTextAlignmentCenter;
     self.messageLabel = [SFTheme labelWithSize:15 weight:UIFontWeightRegular color:[SFTheme secondaryText]];
-    self.messageLabel.text = SFL(@"Apple is sending a six-digit code to your trusted devices.");
+    self.messageLabel.text = SFL(@"Apple is sending a six-digit code to your trusted devices. If nothing shows up, tap “Text me the code”.");
     self.messageLabel.textAlignment = NSTextAlignmentCenter;
 
     self.codeField = SFField(@"••••••");
@@ -331,7 +340,12 @@ static void SFPickTeam(UIViewController *presenter, NSArray *teams, void (^picke
     self.resendButton.tintColor = [SFTheme accent];
     [self.resendButton addTarget:self action:@selector(requestCode) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[glyph, title, self.messageLabel, self.codeField, self.verifyButton, self.resendButton]];
+    self.textButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.textButton setTitle:SFL(@"Text me the code") forState:UIControlStateNormal];
+    self.textButton.tintColor = [SFTheme accent];
+    [self.textButton addTarget:self action:@selector(requestTextCode) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[glyph, title, self.messageLabel, self.codeField, self.verifyButton, self.resendButton, self.textButton]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 14;
     [stack setCustomSpacing:24 afterView:self.messageLabel];
@@ -357,6 +371,7 @@ static void SFPickTeam(UIViewController *presenter, NSArray *teams, void (^picke
     config.showsActivityIndicator = busy;
     self.verifyButton.configuration = config;
     self.resendButton.enabled = !busy;
+    self.textButton.enabled = !busy;
     [self codeChanged];
 }
 
@@ -387,6 +402,31 @@ static void SFPickTeam(UIViewController *presenter, NSArray *teams, void (^picke
                 return;
             }
             self.messageLabel.text = SFL(@"Enter the newest six-digit code Apple sent. Requesting another code makes older codes stop working.");
+            self.messageLabel.textColor = [SFTheme secondaryText];
+            [self.codeField becomeFirstResponder];
+        });
+    }];
+}
+
+- (void)requestTextCode {
+    if (self.busy) return;
+    if (![[SFAccountChecker sharedInstance] hasActiveTwoFactorSession]) {
+        self.messageLabel.text = SFL(@"This verification session ended. Go back and sign in again.");
+        self.messageLabel.textColor = [SFTheme danger];
+        return;
+    }
+    self.busy = YES;
+    self.codeField.text = @"";
+    [[SFAccountChecker sharedInstance] requestTextMessageCodeWithCompletionHandler:^(NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = NO;
+            self.requested = error == nil;
+            if (error) {
+                self.messageLabel.text = error.localizedDescription.length > 0 ? error.localizedDescription : SFL(@"Couldn't send a text message. Try again.");
+                self.messageLabel.textColor = [SFTheme danger];
+                return;
+            }
+            self.messageLabel.text = SFL(@"Apple sent a text message with a six-digit code to your trusted phone number. Enter it below.");
             self.messageLabel.textColor = [SFTheme secondaryText];
             [self.codeField becomeFirstResponder];
         });

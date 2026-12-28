@@ -842,11 +842,17 @@ static id<SFWorkspace> SFWorkspaceShared(void) {
     [alert addAction:[UIAlertAction actionWithTitle:SFL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:SFL(@"Yes, delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         NSString *bundleID = app.bundleIdentifier;
+        // Stop signing it first. iOS can leave the bundle on disk after an uninstall, and it
+        // would otherwise keep being signed (and using an App ID) as a ghost.
+        if (bundleID.length) {
+            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+            NSMutableArray *excluded = [[defaults arrayForKey:@"sfExcluded"] mutableCopy] ?: [NSMutableArray array];
+            if (![excluded containsObject:bundleID]) { [excluded addObject:bundleID]; [defaults setObject:excluded forKey:@"sfExcluded"]; }
+        }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             BOOL ok = [SFWorkspaceShared() uninstallApplication:bundleID withOptions:nil];
             dispatch_async(dispatch_get_main_queue(), ^{
-                SFLogEvent(ok ? SFLogLevelInfo : SFLogLevelError, @"%@ %@", ok ? @"deleted" : SFL(@"couldn't delete"), name);
-                if (!ok) { [self showSimpleAlert:SFL(@"Couldn't delete") message:[NSString stringWithFormat:SFL(@"iOS didn't remove %@."), name]]; return; }
+                SFLogEvent(ok ? SFLogLevelInfo : SFLogLevelWarning, @"%@ %@", ok ? @"deleted" : @"removed from signing (iOS kept its files)", name);
                 // Slide the row out, then refresh.
                 NSUInteger index = [self.apps indexOfObject:app];
                 if (index != NSNotFound) {

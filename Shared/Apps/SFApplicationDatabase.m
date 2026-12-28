@@ -58,11 +58,14 @@ static id SFRecordValue(id record, NSString *key) {
 - (NSArray<SFApplication *> *)getAllApplicationsForTeamID:(NSString *)teamID {
     if (teamID.length == 0) return @[];
     NSMutableArray *apps = [NSMutableArray array];
+    // Apps the user deleted in Sevenfold. iOS can leave the bundle on disk, so they are skipped here.
+    NSArray *excluded = [[NSUserDefaults standardUserDefaults] arrayForKey:@"sfExcluded"];
     for (id record in [self userApplicationRecords]) {
         // The signing team iOS recorded for the app; the profile is the backup.
         NSString *team = SFRecordValue(record, @"teamID");
         SFApplication *app = [[SFApplication alloc] initWithApplicationProxy:record];
         if (![team isKindOfClass:[NSString class]] || team.length == 0) team = app.teamIdentifier;
+        if (excluded.count && app.bundleIdentifier && [excluded containsObject:app.bundleIdentifier]) continue;
         if ([team isEqualToString:teamID]) [apps addObject:app];
     }
     return apps;

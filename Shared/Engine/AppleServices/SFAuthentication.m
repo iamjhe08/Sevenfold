@@ -112,26 +112,66 @@ static NSString *const SFXcodeApp = @"com.apple.gs.xcode.auth";
     [self signInAs:username password:password fresh:YES completion:completion];
 }
 
+/// Apple's code for "this anisette identity was refused" (HTTP 433, "possible environment mismatch").
+static const NSInteger SFIdentityRefusedCode = -29004;
+/// Since 2026-12-25 only a small minority (about 1 in 12 or fewer) of fresh anisette identities pass this check, so a refused one is
+/// replaced with a new one and the sign-in starts over (no password was checked yet, no code was sent).
+static const NSUInteger SFIdentityAttempts = 40;
+
+static NSError *SFFriendlyLoginError(NSError *error) {
+    if (![error.domain isEqualToString:NSCocoaErrorDomain]) return error;
+    NSString *text = nil;
+    if (error.code == SFIdentityRefusedCode)
+        text = [NSString stringWithFormat:@"Apple refused all %d anisette identities Sevenfold tried (-29004). Nothing is wrong with your Apple ID. Apple currently accepts only a few of them, so just try again: each attempt tests fresh ones.", (int)SFIdentityAttempts];
+    else if (error.code == -20970)
+        text = @"Apple turned the sign-in down before it checked your password (-20970). This is a compatibility problem, not your Apple ID. Update Sevenfold and try again.";
+    if (!text) return error;
+    return [NSError errorWithDomain:error.domain code:error.code userInfo:@{ NSLocalizedDescriptionKey: text, NSLocalizedFailureReasonErrorKey: text, NSUnderlyingErrorKey: error }];
+}
+
 /// fresh: a sign-in the user started. It may get a new anisette identity and starts a new 2FA session.
 /// Not fresh: the follow-up after a code was accepted, which must keep the same identity.
 - (void)signInAs:(NSString *)username password:(NSString *)password fresh:(BOOL)fresh completion:(SFAuthResult)completion {
+    [self signInAs:username password:password fresh:fresh attempt:0 completion:completion];
+}
+
+- (void)signInAs:(NSString *)username password:(NSString *)password fresh:(BOOL)fresh attempt:(NSUInteger)attempt completion:(SFAuthResult)completion {
     [self invalidateDeveloperServicesAnisette];
     if (fresh) {
         [self forgetTwoFactorSession];
         self.anisetteProvider.identityPinned = NO;
+        if (attempt == 0) {
+            self.anisetteProvider.serverRotation = 0;
+            // An identity from before Apple's December change is not accepted any more: start a new one.
+            [self.anisetteProvider resetIdentityIfLegacy];
+        }
     }
     [self prepareAnisetteWithCompletion:^(NSError *anisetteError) {
         if (anisetteError) { completion(anisetteError, nil, nil); return; }
         // From here on, login, 2FA, the token and developer requests all use this one identity.
         self.anisetteProvider.identityPinned = YES;
         [self.grandSlam loginWithUsername:username.lowercaseString password:password completion:^(NSError *error, NSString *identity, NSString *gsToken, NSString *idmsToken) {
+            BOOL refused = [error.domain isEqualToString:NSCocoaErrorDomain] && error.code == SFIdentityRefusedCode;
+            if (fresh && refused && attempt + 1 < SFIdentityAttempts) {
+                SFLogEvent(SFLogLevelWarning, @"sign-in · Apple refused this anisette identity (-29004), trying a new one (%lu of %lu)",
+                           (unsigned long)(attempt + 2), (unsigned long)SFIdentityAttempts);
+                // Three identities per server, then the next server.
+                self.anisetteProvider.serverRotation = (attempt + 1) / 3;
+                [self.anisetteProvider resetIdentity];
+                self.grandSlam.anisette = nil;
+                // A short pause, so a run of refused identities doesn't look like a flood to the servers.
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [self signInAs:username password:password fresh:YES attempt:attempt + 1 completion:completion];
+                });
+                return;
+            }
             if (fresh && (error.code == SFInternalLogin2FARequiredTrustedDeviceError || error.code == SFInternalLogin2FARequiredSecondaryAuthError)) {
                 self.pendingIdentity = identity;
                 self.pendingIdmsToken = idmsToken;
                 self.pendingPassword = password;
                 self.pendingMode = (int)error.code;
             }
-            completion(error, identity, gsToken);
+            completion(SFFriendlyLoginError(error), identity, gsToken);
         }];
     }];
 }
@@ -140,6 +180,13 @@ static NSString *const SFXcodeApp = @"com.apple.gs.xcode.auth";
     [self prepareAnisetteWithCompletion:^(NSError *anisetteError) {
         if (anisetteError) { completion(anisetteError); return; }
         [self.grandSlam requestTwoFactorCodeWithUserIdentity:self.pendingIdentity idmsToken:self.pendingIdmsToken mode:self.pendingMode completion:completion];
+    }];
+}
+
+- (void)requestTextMessageCodeWithCompletion:(void (^)(NSError *))completion {
+    [self prepareAnisetteWithCompletion:^(NSError *anisetteError) {
+        if (anisetteError) { completion(anisetteError); return; }
+        [self.grandSlam requestTextMessageCodeWithUserIdentity:self.pendingIdentity idmsToken:self.pendingIdmsToken completion:completion];
     }];
 }
 

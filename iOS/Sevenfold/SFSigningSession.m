@@ -49,6 +49,9 @@ NSString *const SFSigningSessionDidChangeNotification = @"com.t4mag0.sevenfold/s
 @property (nonatomic, strong) NSMutableArray<SFSigningItem *> *mutableItems;
 @property (nonatomic, readwrite, nullable) NSString *runError;
 @property (nonatomic, readwrite) BOOL stopRequested;
+/// YES once prepareWithApplications: listed this run's apps. Automatic runs skip that step, so
+/// the items of the previous run (still marked done) must not be counted again.
+@property (nonatomic) BOOL prepared;
 @end
 
 @implementation SFSigningSession
@@ -101,6 +104,7 @@ NSString *const SFSigningSessionDidChangeNotification = @"com.t4mag0.sevenfold/s
 - (void)prepareWithApplications:(NSArray *)applications automatic:(BOOL)automatic {
     @synchronized (self) {
         [self.mutableItems removeAllObjects];
+        self.prepared = YES;
         for (SFApplication *app in applications) {
             SFSigningItem *item = [SFSigningItem new];
             item.bundleIdentifier = app.bundleIdentifier ?: @"";
@@ -174,6 +178,7 @@ NSString *const SFSigningSessionDidChangeNotification = @"com.t4mag0.sevenfold/s
 
 - (void)applicationSigningDidStart {
     if (self.running) return;
+    if (!self.prepared) { @synchronized (self) { [self.mutableItems removeAllObjects]; } }
     self.running = YES;
     self.finished = NO;
     self.startDate = [NSDate date];
@@ -238,6 +243,7 @@ NSString *const SFSigningSessionDidChangeNotification = @"com.t4mag0.sevenfold/s
 - (void)finishWithError:(NSError *)error {
     BOOL nothingToDo = error.code == SFErrorNoSigningRequired;
     self.running = NO;
+    self.prepared = NO;
     self.finished = YES;
     self.endDate = [NSDate date];
     NSTimeInterval seconds = self.startDate ? [self.endDate timeIntervalSinceDate:self.startDate] : 0;
