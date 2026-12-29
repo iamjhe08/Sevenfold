@@ -2,6 +2,9 @@
 
 ## 1.0.2
 
+- Fixed: automatic and background signing could freeze the app and get it ended by iOS (scene-update watchdog, a deadlock between the signing list and the app-icon lookup) if the screen locked or the app left the foreground just as a run started.
+- Fixed: a scheduled run while the iPhone is locked failed at the install step with “Resource busy”. On iOS 26 and later Sevenfold now tries the system's install routes in order (LaunchServices, the unpacked app folder, the .ipa) and the activity log says which one installed the app.
+- Background runs now log each step (app state, background time, apps checked), and a scheduled run that finds nothing due says so in the activity log.
 - New: “Text me the code” on the verification screen, for when Apple doesn't show the code on any of your devices. Apple sends it by text message to your trusted phone number.
 - Fixed: signing in. Since Dec 25, 2026 Apple's sign-in service needs every request to name the app that sends it, and it refuses the old Mac identity (macOS 10.12.6) that every public anisette server still reports. Sevenfold now names itself on every sign-in request and uses a current Mac identity, the same changes iloader 2.4.8 made.
 - Apple accepts only some new anisette identities now. When one is refused (error -29004), Sevenfold replaces it with a new one and starts again, up to 40 times (Apple accepts only about 1 in 12 or fewer), moving to the next server after every three. Errors -29004 and -20970 now say what happened instead of showing Apple's wording.

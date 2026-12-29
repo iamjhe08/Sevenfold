@@ -12,9 +12,11 @@
 #import "SFApplicationDatabase.h"
 #import "SSZipArchive.h"
 #import "SFLog.h"
+#include <errno.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 // MARK: - Installing (private iOS installers, looked up at runtime)
 
@@ -30,16 +32,18 @@ static id SFLegacyWorkspace(void) {
     return call(cls, sel);
 }
 
-static void SFInstallIPANow(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, NSError *error));
+static void SFInstallIPANow(NSURL *ipa, NSURL *appDir, NSString *bundleID, void (^done)(BOOL ok, NSError *error));
 
 /// Installs an .ipa, one at a time (iOS installs apps one after another anyway).
-static void SFInstallIPA(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, NSError *error)) {
+static void SFInstallIPA(NSURL *ipa, NSURL *appDir, NSString *bundleID, void (^done)(BOOL ok, NSError *error)) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ queue = dispatch_queue_create("com.t4mag0.sevenfold.install", DISPATCH_QUEUE_SERIAL); });
     dispatch_async(queue, ^{
+        // The packed file must stay readable while the phone is locked.
+        [[NSFileManager defaultManager] setAttributes:@{ NSFileProtectionKey: NSFileProtectionNone } ofItemAtPath:ipa.path error:nil];
         dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-        SFInstallIPANow(ipa, bundleID, ^(BOOL ok, NSError *error) {
+        SFInstallIPANow(ipa, appDir, bundleID, ^(BOOL ok, NSError *error) {
             done(ok, error);
             dispatch_semaphore_signal(finished);
         });
@@ -48,9 +52,94 @@ static void SFInstallIPA(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, N
     });
 }
 
-/// iOS 26 uses InstallCoordination; older iOS uses LaunchServices.
-static void SFInstallIPANow(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, NSError *error)) {
-    if (SFIsIOS26OrLater()) {
+
+// MARK: - Installer inspection (written to the activity log once per launch, to find what iOS 27 offers)
+
+static NSString *SFNamesOfMethods(Class cls, BOOL classMethods, NSString *filter) {
+    if (!cls) return @"(class missing)";
+    Class target = classMethods ? object_getClass(cls) : cls;
+    unsigned int count = 0;
+    Method *list = class_copyMethodList(target, &count);
+    NSMutableArray *names = [NSMutableArray array];
+    for (unsigned int i = 0; i < count; i++) {
+        NSString *name = NSStringFromSelector(method_getName(list[i]));
+        if (!filter.length || [name rangeOfString:filter options:NSCaseInsensitiveSearch].location != NSNotFound) [names addObject:name];
+    }
+    free(list);
+    return [[names sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "];
+}
+
+static NSString *SFNamesOfProperties(Class cls) {
+    if (!cls) return @"(class missing)";
+    unsigned int count = 0;
+    objc_property_t *list = class_copyPropertyList(cls, &count);
+    NSMutableArray *names = [NSMutableArray array];
+    for (unsigned int i = 0; i < count; i++) [names addObject:@(property_getName(list[i]))];
+    free(list);
+    return [[names sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "];
+}
+
+static void SFLogInstallerSurface(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", RTLD_NOW);
+        dlopen("/System/Library/PrivateFrameworks/InstallCoordination.framework/InstallCoordination", RTLD_NOW);
+        SFLogEvent(SFLogLevelInfo, @"installer · MIInstallOptions properties: %@", SFNamesOfProperties(NSClassFromString(@"MIInstallOptions")));
+        SFLogEvent(SFLogLevelInfo, @"installer · IXAppInstallCoordinator class methods: %@", SFNamesOfMethods(NSClassFromString(@"IXAppInstallCoordinator"), YES, nil));
+        SFLogEvent(SFLogLevelInfo, @"installer · LSApplicationWorkspace install methods: %@", SFNamesOfMethods(NSClassFromString(@"LSApplicationWorkspace"), NO, @"install"));
+        SFLogEvent(SFLogLevelInfo, @"installer · IXAppInstallCoordinator options/stage methods: %@", SFNamesOfMethods(NSClassFromString(@"IXAppInstallCoordinator"), NO, @"stag"));
+    });
+}
+
+static void SFInstallIPAWorkspace(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, NSError *error));
+static void SFInstallIPACoordinator(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, NSError *error));
+static void SFInstallViaWorkspaceBlock(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, NSError *error));
+
+/// Makes every file readable while the phone is locked, so a copy made by the installer can be finished then.
+static void SFRemoveFileProtection(NSString *root) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *none = @{ NSFileProtectionKey: NSFileProtectionNone };
+    [fm setAttributes:none ofItemAtPath:root error:nil];
+    for (NSString *sub in [fm enumeratorAtPath:root]) [fm setAttributes:none ofItemAtPath:[root stringByAppendingPathComponent:sub] error:nil];
+}
+
+/// iOS 26 and later: several install routes are tried in order, each logged, because which one iOS accepts
+/// differs between locked and unlocked phones. Older iOS uses LaunchServices.
+static void SFInstallIPANow(NSURL *ipa, NSURL *appDir, NSString *bundleID, void (^done)(BOOL ok, NSError *error)) {
+    if (!SFIsIOS26OrLater()) { SFInstallIPAWorkspace(ipa, bundleID, done); return; }
+    SFInstallViaWorkspaceBlock(ipa, bundleID, ^(BOOL ok, NSError *error) {
+        if (ok) { SFLogEvent(SFLogLevelInfo, @"installer · installed by route 1 (LaunchServices)"); done(YES, nil); return; }
+        SFLogEvent(SFLogLevelInfo, @"installer · route 1 (LaunchServices) refused: %@", error.localizedDescription ?: @"no reason");
+        if (appDir) SFRemoveFileProtection(appDir.path);
+        SFInstallIPACoordinator(appDir ?: ipa, bundleID, ^(BOOL ok2, NSError *error2) {
+            if (ok2) { SFLogEvent(SFLogLevelInfo, @"installer · installed by route 2 (app folder)"); done(YES, nil); return; }
+            SFLogEvent(SFLogLevelInfo, @"installer · route 2 (app folder) refused: %@", error2.localizedDescription ?: @"no reason");
+            SFInstallIPACoordinator(ipa, bundleID, ^(BOOL ok3, NSError *error3) {
+                if (ok3) SFLogEvent(SFLogLevelInfo, @"installer · installed by route 3 (.ipa)");
+                done(ok3, error3);
+            });
+        });
+    });
+}
+
+static void SFInstallViaWorkspaceBlock(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, NSError *error)) {
+    id workspace = SFLegacyWorkspace();
+    SEL install = NSSelectorFromString(@"installApplication:withOptions:error:usingBlock:");
+    if (![workspace respondsToSelector:install]) { SFInstallIPAWorkspace(ipa, bundleID, done); return; }
+    NSError *error = nil;
+    BOOL ok = NO;
+    @try {
+        BOOL (*call)(id, SEL, NSURL *, NSDictionary *, NSError **, id) = (void *)objc_msgSend;
+        ok = call(workspace, install, ipa, @{ @"CFBundleIdentifier": bundleID, @"AllowInstallLocalProvisioned": @YES }, &error, ^(NSDictionary *progress) {});
+    } @catch (NSException *exception) {
+        error = [NSError errorWithDomain:@"Sevenfold.Install" code:SFErrorFailedToInstallSignedIPA
+                                userInfo:@{ NSLocalizedDescriptionKey: exception.reason ?: SFL(@"The installer stopped unexpectedly.") }];
+    }
+    done(ok, error);
+}
+
+static void SFInstallIPACoordinator(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, NSError *error)) {
+    {
         dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", RTLD_NOW);
         dlopen("/System/Library/PrivateFrameworks/InstallCoordination.framework/InstallCoordination", RTLD_NOW);
         Class optionsClass = NSClassFromString(@"MIInstallOptions");
@@ -74,6 +163,9 @@ static void SFInstallIPANow(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok
         call(coordinator, install, ipa, options, ^(id identity, NSError *error) { done(error == nil, error); });
         return;
     }
+}
+
+static void SFInstallIPAWorkspace(NSURL *ipa, NSString *bundleID, void (^done)(BOOL ok, NSError *error)) {
     id workspace = SFLegacyWorkspace();
     SEL install = NSSelectorFromString(@"installApplication:withOptions:error:");
     if (![workspace respondsToSelector:install]) {
@@ -114,6 +206,20 @@ static BOOL SFUninstall(NSString *bundleID, NSError **error) {
 static NSString *SFInstallerMessage(NSError *error, NSString *original, NSString *signedID) {
     NSString *reason = error.localizedDescription.length ? error.localizedDescription : SFL(@"iOS refused the signed app without saying why.");
     NSString *detail = [NSString stringWithFormat:@"Installer: %@ (%@, code %ld)", reason, error.domain ?: @"unknown", (long)error.code];
+    // iOS often hides the real cause one or two levels down; write the whole chain to the activity log.
+    {
+        NSMutableString *chain = [NSMutableString string];
+        NSError *level = error;
+        for (int depth = 0; level && depth < 5; depth++) {
+            NSMutableString *line = [NSMutableString stringWithFormat:@"%@ %@ (%@ %ld)", depth ? @"← caused by" : @"installer error:",
+                                     level.localizedDescription ?: @"", level.domain ?: @"?", (long)level.code];
+            NSString *why = level.localizedFailureReason ?: level.userInfo[@"NSDebugDescription"] ?: level.userInfo[@"FunctionName"] ?: level.userInfo[@"LegibleDescription"];
+            if (why.length) [line appendFormat:@" · %@", why];
+            [chain appendFormat:@"%@%@", chain.length ? @" " : @"", line];
+            level = level.userInfo[NSUnderlyingErrorKey];
+        }
+        SFLogEvent(SFLogLevelWarning, @"%@", chain);
+    }
     NSString *message;
     if ([reason localizedCaseInsensitiveContainsString:@"invalid entitlements"])
         message = SFL(@"This app asks for a capability a free Apple ID can't grant, so iOS refused it.");
@@ -379,6 +485,7 @@ static BOOL SFIsRateLimit(NSError *error) {
         completion(error);
     };
 
+    SFLogEvent(SFLogLevelInfo, @"signing · %@ starting", app.applicationName ?: original);
     [self progress:10 for:original];
     NSError *error = nil;
     if (![fm createDirectoryAtPath:workspace withIntermediateDirectories:YES attributes:nil error:&error]) {
@@ -404,13 +511,13 @@ static BOOL SFIsRateLimit(NSError *error) {
                          [NSString stringWithFormat:@"sevenfold-signed-%@.ipa", [NSUUID UUID].UUIDString]];
         NSError *packError = nil;
         BOOL packed = [SFBackend repackIpaAtPath:workspace toPath:ipa error:&packError];
-        [fm removeItemAtPath:workspace error:nil];
-        if (!packed) { completion(packError); return; }
+        if (!packed) { [fm removeItemAtPath:workspace error:nil]; completion(packError); return; }
         [self progress:60 for:original];
         SFLogEvent(SFLogLevelInfo, @"signing · %@ packed, installing", signedID);
 
-        SFInstallIPA([NSURL fileURLWithPath:ipa], signedID, ^(BOOL ok, NSError *installError) {
+        SFInstallIPA([NSURL fileURLWithPath:ipa], [NSURL fileURLWithPath:appPath isDirectory:YES], signedID, ^(BOOL ok, NSError *installError) {
             [fm removeItemAtPath:ipa error:nil];
+            [fm removeItemAtPath:workspace error:nil];
             if (!ok) {
                 completion([self errorWithText:SFInstallerMessage(installError, original, signedID) code:SFErrorFailedToInstallSignedIPA]);
                 return;

@@ -48,6 +48,7 @@ typedef NS_ENUM(NSInteger, SFSigningItemState) {
 /// Called before a run starts so the screen can list the apps straight away.
 - (void)prepareWithApplications:(NSArray *)applications automatic:(BOOL)automatic;
 - (void)markNextRunAutomatic;
+- (void)cancelNextRunAutomatic;
 - (void)requestStopAfterCurrent;
 
 - (float)overallProgress;

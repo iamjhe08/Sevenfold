@@ -82,36 +82,55 @@ NSString *const SFSigningSessionDidChangeNotification = @"com.t4mag0.sevenfold/s
     });
 }
 
+- (SFSigningItem *)existingItemFor:(NSString *)bundleIdentifier {
+    for (SFSigningItem *item in self.mutableItems)
+        if ([item.bundleIdentifier isEqualToString:bundleIdentifier]) return item;
+    // Signed apps get ".TEAMID" added; match on prefix too.
+    for (SFSigningItem *item in self.mutableItems)
+        if ([bundleIdentifier hasPrefix:[item.bundleIdentifier stringByAppendingString:@"."]] ||
+            [item.bundleIdentifier hasPrefix:[bundleIdentifier stringByAppendingString:@"."]]) return item;
+    return nil;
+}
+
 - (SFSigningItem *)itemFor:(NSString *)bundleIdentifier create:(BOOL)create {
     @synchronized (self) {
-        for (SFSigningItem *item in self.mutableItems)
-            if ([item.bundleIdentifier isEqualToString:bundleIdentifier]) return item;
-        // Signed apps get ".TEAMID" added; match on prefix too.
-        for (SFSigningItem *item in self.mutableItems)
-            if ([bundleIdentifier hasPrefix:[item.bundleIdentifier stringByAppendingString:@"."]] ||
-                [item.bundleIdentifier hasPrefix:[bundleIdentifier stringByAppendingString:@"."]]) return item;
-        if (!create || bundleIdentifier.length == 0) return nil;
+        SFSigningItem *found = [self existingItemFor:bundleIdentifier];
+        if (found) return found;
+    }
+    if (!create || bundleIdentifier.length == 0) return nil;
+
+    // Looking up the name and icon talks to the system and UIKit, and the main thread may be waiting for
+    // this same lock while it holds one of theirs. Do that work before taking the lock, never inside it.
+    SFApplication *app = [[SFApplicationDatabase sharedInstance] getApplicationContainsBundleIdentifier:bundleIdentifier];
+    NSString *name = app.applicationName ?: bundleIdentifier;
+    UIImage *icon = app.applicationIcon;
+
+    @synchronized (self) {
+        SFSigningItem *found = [self existingItemFor:bundleIdentifier];
+        if (found) return found;
         SFSigningItem *item = [SFSigningItem new];
         item.bundleIdentifier = bundleIdentifier;
-        SFApplication *app = [[SFApplicationDatabase sharedInstance] getApplicationContainsBundleIdentifier:bundleIdentifier];
-        item.name = app.applicationName ?: bundleIdentifier;
-        item.icon = app.applicationIcon;
+        item.name = name;
+        item.icon = icon;
         [self.mutableItems addObject:item];
         return item;
     }
 }
 
 - (void)prepareWithApplications:(NSArray *)applications automatic:(BOOL)automatic {
+    // Names and icons first, outside the lock (see itemFor:create:).
+    NSMutableArray *fresh = [NSMutableArray array];
+    for (SFApplication *app in applications) {
+        SFSigningItem *item = [SFSigningItem new];
+        item.bundleIdentifier = app.bundleIdentifier ?: @"";
+        item.name = app.applicationName ?: item.bundleIdentifier;
+        item.icon = app.applicationIcon;
+        [fresh addObject:item];
+    }
     @synchronized (self) {
         [self.mutableItems removeAllObjects];
         self.prepared = YES;
-        for (SFApplication *app in applications) {
-            SFSigningItem *item = [SFSigningItem new];
-            item.bundleIdentifier = app.bundleIdentifier ?: @"";
-            item.name = app.applicationName ?: item.bundleIdentifier;
-            item.icon = app.applicationIcon;
-            [self.mutableItems addObject:item];
-        }
+        [self.mutableItems addObjectsFromArray:fresh];
     }
     self.automatic = automatic;
     self.finished = NO;
@@ -123,6 +142,10 @@ NSString *const SFSigningSessionDidChangeNotification = @"com.t4mag0.sevenfold/s
 
 - (void)markNextRunAutomatic {
     self.nextRunAutomatic = YES;
+}
+
+- (void)cancelNextRunAutomatic {
+    self.nextRunAutomatic = NO;
 }
 
 - (void)requestStopAfterCurrent {

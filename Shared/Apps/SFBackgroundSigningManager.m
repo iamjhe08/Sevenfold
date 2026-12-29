@@ -81,6 +81,15 @@ typedef NS_ENUM(NSInteger, SFAutoRunError) {
         return;
     }
 
+    BOOL all = [SFSettings signAllEachRun];
+    SFLogEvent(SFLogLevelInfo, @"automatic run · checking apps (%@, threshold %d days)", all ? @"sign all apps" : @"only apps about to expire", (int)[SFResources expiryThresholdDays]);
+    if (!all && ![self anyApplicationsNeedingSigning]) {
+        SFLogEvent(SFLogLevelOK, @"automatic run · nothing due, no app expires within %d days", (int)[SFResources expiryThresholdDays]);
+        [SFSettings setLastRun:@{ @"date": [NSDate date], @"signed": @0, @"failed": @0, @"automatic": @YES, @"seconds": @0, @"message": SFL(@"No apps needed signing") }];
+        [[SFSigningSession shared] cancelNextRunAutomatic];
+        [self finish:nil];
+        return;
+    }
     self.running = YES;
     // "Sign all apps every run" signs everything; otherwise only apps close to expiring.
     [[SFApplicationSigning sharedInstance] signApplications:![SFSettings signAllEachRun]

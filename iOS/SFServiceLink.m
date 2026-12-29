@@ -271,7 +271,34 @@ static const NSUInteger SFReconnectLimit = 5;
         if (task != UIBackgroundTaskInvalid) { [application endBackgroundTask:task]; task = UIBackgroundTaskInvalid; }
         [self doneWithTask];
     };
-    task = [application beginBackgroundTaskWithName:@"Sevenfold automatic signing" expirationHandler:end];
+    task = [application beginBackgroundTaskWithName:@"Sevenfold automatic signing" expirationHandler:^{
+        SFLogEvent(SFLogLevelWarning, @"background run · iOS is taking the app's background time away");
+        end();
+    }];
+    {
+        static dispatch_once_t watchOnce;
+        dispatch_once(&watchOnce, ^{
+            NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+            void (^watch)(NSString *, NSString *) = ^(NSString *name, NSString *text) {
+                [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                    SFLogEvent(SFLogLevelInfo, @"app · %@", text);
+                }];
+            };
+            watch(UIApplicationWillResignActiveNotification, @"going inactive");
+            watch(UIApplicationDidEnterBackgroundNotification, @"in background");
+            watch(UIApplicationWillEnterForegroundNotification, @"coming to the front");
+            watch(UIApplicationProtectedDataWillBecomeUnavailable, @"protected data is about to lock");
+            watch(UIApplicationProtectedDataDidBecomeAvailable, @"protected data available");
+            watch(UIApplicationDidReceiveMemoryWarningNotification, @"memory warning");
+            watch(UIApplicationWillTerminateNotification, @"iOS is ending the app");
+        });
+        SFLogEvent(SFLogLevelInfo, @"background run · protected data %@", application.protectedDataAvailable ? @"available" : @"locked");
+        NSTimeInterval left = application.backgroundTimeRemaining;
+        SFLogEvent(SFLogLevelInfo, @"background run · app %@ · background time %@ · task %@",
+                   application.applicationState == UIApplicationStateActive ? @"active" : (application.applicationState == UIApplicationStateInactive ? @"inactive" : @"in background"),
+                   left > 100000 ? @"unlimited" : [NSString stringWithFormat:@"%.0f s", left],
+                   task == UIBackgroundTaskInvalid ? @"refused" : @"granted");
+    }
 
     [[SFBackgroundSigningManager sharedInstance] attemptBackgroundSigningIfNecessaryWithCompletion:^(NSError *error) {
         if (answersTest) [self finishTest:error];

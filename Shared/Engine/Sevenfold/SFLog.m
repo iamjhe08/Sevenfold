@@ -39,10 +39,17 @@ void SFLogEvent(SFLogLevel level, NSString *format, ...) {
         NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
 
         NSFileManager *fm = [NSFileManager defaultManager];
+        // The log must stay writable while the iPhone is locked, or a background run leaves no trace.
+        NSDictionary *open = @{ NSFileProtectionKey: NSFileProtectionNone };
         if (![fm fileExistsAtPath:path]) {
-            [data writeToFile:path atomically:YES];
+            [data writeToFile:path options:NSDataWritingAtomic | NSDataWritingFileProtectionNone error:nil];
             return;
         }
+        static dispatch_once_t openedOnce;
+        dispatch_once(&openedOnce, ^{
+            [fm setAttributes:open ofItemAtPath:path error:nil];
+            [fm setAttributes:open ofItemAtPath:[path stringByDeletingLastPathComponent] error:nil];
+        });
 
         unsigned long long size = [[fm attributesOfItemAtPath:path error:nil] fileSize];
         if (size > SFLogMaxBytes) {
@@ -54,7 +61,7 @@ void SFLogEvent(SFLogLevel level, NSString *format, ...) {
                 tail = [tail subdataWithRange:NSMakeRange(nl.location + 1, tail.length - nl.location - 1)];
             NSMutableData *fresh = [tail mutableCopy];
             [fresh appendData:data];
-            [fresh writeToFile:path atomically:YES];
+            [fresh writeToFile:path options:NSDataWritingAtomic | NSDataWritingFileProtectionNone error:nil];
             return;
         }
 
